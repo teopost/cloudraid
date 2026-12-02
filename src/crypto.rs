@@ -30,6 +30,9 @@ pub struct Keys {
     id: [u8; 32],
     /// Chiave delle credenziali locali (password e token degli account), mai usata sui backend.
     secrets: [u8; 32],
+    /// Chiave dei link pubblici: il codice di un link è un hash con chiave del suo id, così su disco
+    /// resta solo l'id e il link vale solo per questo repository.
+    share: [u8; 32],
 }
 
 impl Keys {
@@ -38,6 +41,7 @@ impl Keys {
             data: blake3::derive_key("cloudraid v1 data encryption", master),
             id: blake3::derive_key("cloudraid v1 chunk id", master),
             secrets: blake3::derive_key("cloudraid v1 local credentials", master),
+            share: blake3::derive_key("cloudraid v1 share links", master),
         }
     }
 
@@ -64,6 +68,11 @@ impl Keys {
 
     pub fn open_secret(&self, sealed: &[u8]) -> Result<Vec<u8>> {
         open(&self.secrets, sealed)
+    }
+
+    /// La chiave dei link pubblici (vedi `web`): non cifra niente, serve solo a calcolarne i codici.
+    pub fn share_key(&self) -> [u8; 32] {
+        self.share
     }
 
     /// Identificativo di un blocco: hash con chiave del contenuto in chiaro.

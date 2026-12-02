@@ -123,7 +123,16 @@ carica anche trascinando, scarica, elimina), verifica e riparazione con l'avanza
 - Lo scaricamento ricostruisce e decifra il file sul server; durante un'operazione lunga viene rifiutato (409).
 - Protezioni: richieste di modifica solo con l'intestazione `X-Cloudraid: 1` (CSRF), Content-Security-Policy senza script né stili
   inline, nessuna libreria esterna.
-- Cronologia delle operazioni in `config/web-state.json` (niente segreti).
+- Cronologia delle operazioni e link pubblici in `config/web-state.json` (niente segreti).
+- **Link pubblici** (dalla 0.14): dal pulsante con la catena accanto a un file si crea un link
+  `https://<indirizzo>/s/<codice>` per scaricarlo **senza password**, con scadenza di 1, 7 o 30 giorni oppure senza.
+  Il codice (64 caratteri esadecimali, 256 bit) è un hash con chiave dell'id del link, derivata dalla chiave del
+  repository: in `web-state.json` c'è solo l'id, quindi chi legge quel file (o il suo backup) non ottiene i link. I link
+  attivi stanno in fondo alla pagina File, con il numero di scaricamenti, "Copia" e "Revoca". Eliminare un file revoca
+  i suoi link, così un file nuovo con lo stesso nome non diventa pubblico per sbaglio. Codice sbagliato, link scaduto e
+  file assente danno la stessa risposta (404). Dopo un riavvio del container i link rispondono 503 finché qualcuno non
+  accede all'interfaccia, perché il repository è chiuso; durante un'operazione lunga rispondono 503 "riprova".
+  Il link usa l'indirizzo da cui si apre l'interfaccia: per mandarlo fuori casa va creato da quello pubblico.
 - **Spazi**: aggiungere (con la prova, che alla fine cancella il file e la cartella `prova`), dismettere, togliere e
   **rinominare**. La rinomina cambia il nome nella configurazione, nelle credenziali e nell'indice. I frammenti restano
   dove sono, perché sui servizi il nome non compare. Mount e riga di comando rileggono la configurazione quando prendono
@@ -406,3 +415,4 @@ data/ab/abcd…ef.0 … .5         frammenti: <id del blocco>.<numero del framme
 | 4a | Mount in scrittura (copia locale caricata alla chiusura), rinomine e cartelle nell'indice | fatta |
 | 4 | Pulizia dei frammenti orfani (`gc`) e ribilanciamento (`rebalance`), da riga di comando e interfaccia web | fatta |
 | 6 | Backend nativi (WebDAV, S3, Dropbox, OneDrive, Google Drive) senza rclone, credenziali cifrate, pagina Spazi con aggiunta guidata | fatta |
+| 7 | Link pubblici per scaricare un file senza password, con scadenza e revoca (v0.14.0) | fatta |

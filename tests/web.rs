@@ -420,3 +420,119 @@ fn modifica_nome_e_spazio_allocato() {
     assert_eq!(r.code, 400);
     assert!(String::from_utf8_lossy(&r.body).contains("spazio da usare"));
 }
+
+/// Un secondo server sugli stessi file del laboratorio (come dopo un riavvio del container).
+fn restart(lab: &Lab) -> String {
+    let addr = start(ServeOptions {
+        listen: "127.0.0.1:0".into(),
+        config: lab.tmp.path().join("cloudraid.toml"),
+        state: lab.tmp.path().join("web-state.json"),
+        insecure_cookie: true,
+        watch: Duration::from_millis(200),
+    })
+    .unwrap();
+    format!("http://{addr}")
+}
+
+/// GET senza sessione e senza intestazioni: come un browser qualsiasi che apre il link.
+fn public_get(base: &str, path: &str) -> (u16, Vec<u8>, Option<String>) {
+    let resp = match ureq::get(&format!("{base}/{path}")).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => panic!("GET {path}: {e}"),
+    };
+    let code = resp.status();
+    let disposition = resp.header("Content-Disposition").map(str::to_string);
+    let mut body = Vec::new();
+    resp.into_reader().read_to_end(&mut body).unwrap();
+    (code, body, disposition)
+}
+
+#[test]
+fn link_pubblici() {
+    let lab = Lab::new();
+    let cookie = login(&lab);
+    let data = random("condiviso", 300_000);
+    let j = run_job(&lab, &cookie, "PUT", "api/upload?path=foto/vacanze%20al%20mare.jpg", Some(&data));
+    assert_eq!(j["state"], "ok", "{j}");
+    let j = run_job(&lab, &cookie, "PUT", "api/upload?path=altro.txt", Some(b"altro"));
+    assert_eq!(j["state"], "ok", "{j}");
+
+    // richieste sbagliate
+    let share = |body: Value| call(&lab, "POST", "api/shares", Some(&cookie), Some(body.to_string().as_bytes()), &[]);
+    assert_eq!(share(json!({"path": "non/esiste", "days": 7})).code, 404);
+    assert_eq!(share(json!({"path": "altro.txt", "days": 0})).code, 400);
+    assert_eq!(share(json!({"path": "altro.txt", "days": 99999})).code, 400);
+    assert_eq!(share(json!({"path": "../altro.txt", "days": 7})).code, 400);
+    assert_eq!(call(&lab, "POST", "api/shares", None, Some(br#"{"path":"altro.txt"}"#), &[]).code, 401);
+
+    // un link con scadenza: si scarica senza sessione
+    let r = share(json!({"path": "foto/vacanze al mare.jpg", "days": 7}));
+    assert_eq!(r.code, 200, "{}", r.text());
+    let s = r.json();
+    let code = s["code"].as_str().unwrap().to_string();
+    assert_eq!(code.len(), 64, "codice lungo e casuale");
+    let week = s["expires"].as_u64().unwrap() - s["created"].as_u64().unwrap();
+    assert_eq!(week, 7 * 86_400);
+    let (status_code, body, disposition) = public_get(&lab.base, &format!("s/{code}"));
+    assert_eq!(status_code, 200);
+    assert!(body == data, "contenuto del link diverso dal file");
+    assert!(disposition.unwrap().contains("vacanze%20al%20mare.jpg"));
+    let st = status(&lab, &cookie);
+    let listed = &st["shares"].as_array().unwrap()[0];
+    assert_eq!(listed["downloads"], 1);
+    assert_eq!(listed["code"], code.as_str());
+
+    // codici sbagliati, altri metodi
+    let mut wrong = code.clone().into_bytes();
+    wrong[0] = if wrong[0] == b'0' { b'1' } else { b'0' };
+    assert_eq!(public_get(&lab.base, &format!("s/{}", String::from_utf8(wrong).unwrap())).0, 404);
+    assert_eq!(public_get(&lab.base, "s/abc").0, 404);
+    assert_eq!(public_get(&lab.base, "s/").0, 404);
+    assert!(matches!(ureq::post(&format!("{}/s/{code}", lab.base)).call(), Err(ureq::Error::Status(405, _))));
+
+    // sul disco solo l'id, mai il codice
+    let saved = fs::read_to_string(lab.tmp.path().join("web-state.json")).unwrap();
+    assert!(saved.contains(s["id"].as_str().unwrap()));
+    assert!(!saved.contains(&code), "il codice del link non va salvato");
+
+    // un link senza scadenza, poi revocato
+    let r = share(json!({"path": "altro.txt", "days": null}));
+    assert_eq!(r.code, 200, "{}", r.text());
+    let forever = r.json();
+    assert!(forever["expires"].is_null());
+    let other = forever["code"].as_str().unwrap().to_string();
+    assert_eq!(public_get(&lab.base, &format!("s/{other}")).1, b"altro");
+    let id = forever["id"].as_str().unwrap();
+    assert_eq!(call(&lab, "DELETE", &format!("api/shares?id={id}"), Some(&cookie), None, &[]).code, 200);
+    assert_eq!(public_get(&lab.base, &format!("s/{other}")).0, 404);
+    assert_eq!(call(&lab, "DELETE", &format!("api/shares?id={id}"), Some(&cookie), None, &[]).code, 404);
+
+    // riavvio: finché nessuno accede il repository è chiuso e il link non funziona; dopo l'accesso
+    // lo stesso link torna valido (il codice dipende dalla chiave del repository)
+    let base2 = restart(&lab);
+    assert_eq!(public_get(&base2, &format!("s/{code}")).0, 503);
+    let r = ureq::post(&format!("{base2}/api/login")).set("X-Cloudraid", "1").send_string(&json!({"password": PW}).to_string());
+    assert!(r.is_ok());
+    assert!(public_get(&base2, &format!("s/{code}")).1 == data);
+
+    // un link scaduto non funziona più e sparisce dall'elenco
+    let mut state: Value = serde_json::from_str(&fs::read_to_string(lab.tmp.path().join("web-state.json")).unwrap()).unwrap();
+    state["shares"][0]["expires"] = json!(1);
+    fs::write(lab.tmp.path().join("web-state.json"), state.to_string()).unwrap();
+    let base3 = restart(&lab);
+    let r = ureq::post(&format!("{base3}/api/login")).set("X-Cloudraid", "1").send_string(&json!({"password": PW}).to_string()).unwrap();
+    let c3 = r.header("Set-Cookie").unwrap().split(';').next().unwrap().to_string();
+    assert_eq!(public_get(&base3, &format!("s/{code}")).0, 404);
+    let st: Value = serde_json::from_str(&ureq::get(&format!("{base3}/api/status")).set("Cookie", &c3).call().unwrap().into_string().unwrap()).unwrap();
+    assert!(st["shares"].as_array().unwrap().is_empty(), "{}", st["shares"]);
+
+    // eliminando il file spariscono anche i suoi link: un file nuovo con lo stesso nome non diventa pubblico
+    let code2 = share(json!({"path": "foto/vacanze al mare.jpg", "days": 1})).json()["code"].as_str().unwrap().to_string();
+    let j = run_job(&lab, &cookie, "DELETE", "api/files?path=foto", None);
+    assert_eq!(j["state"], "ok", "{j}");
+    assert!(status(&lab, &cookie)["shares"].as_array().unwrap().is_empty());
+    let j = run_job(&lab, &cookie, "PUT", "api/upload?path=foto/vacanze%20al%20mare.jpg", Some(b"nuovo"));
+    assert_eq!(j["state"], "ok", "{j}");
+    assert_eq!(public_get(&lab.base, &format!("s/{code2}")).0, 404);
+}

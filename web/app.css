@@ -96,8 +96,9 @@ h3 { font-size: 1rem; font-weight: 650; }
 .icon-btn:hover { background: var(--surface-2); color: var(--text); text-decoration: none; }
 .icon-btn.danger:hover { color: var(--bad); background: var(--bad-soft); }
 .icon-btn svg { width: 18px; height: 18px; }
+.icon-btn.on { color: var(--accent); }
 
-input[type=password], input[type=search], input[type=text] {
+input[type=password], input[type=search], input[type=text], select {
   width: 100%; font: inherit; color: var(--text); background: var(--surface);
   border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: .6rem .75rem;
 }

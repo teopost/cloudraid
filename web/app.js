@@ -75,6 +75,7 @@ const ICON = {
   download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>',
   upload: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>',
+  link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>',
   refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>',
 };
 
@@ -486,6 +487,7 @@ function renderFiles(st) {
   const snap = st.snapshot;
   if (!snap) return '<div class="card empty">Stato non ancora disponibile.</div>';
   const q = state.search.trim().toLowerCase();
+  const shared = new Set((st.shares || []).map((s) => s.path));
   const parts = state.dir ? state.dir.split('/') : [];
   const crumbs = [`<a href="#file/">Archivio</a>`]
     .concat(parts.map((p, i) => (i === parts.length - 1 ? `<span class="here">${esc(p)}</span>` : `<a href="${fileHref(parts.slice(0, i + 1).join('/'))}">${esc(p)}</a>`)))
@@ -494,7 +496,7 @@ function renderFiles(st) {
   let rows;
   if (q) {
     const found = snap.files.filter((f) => f.path.toLowerCase().includes(q)).slice(0, 500);
-    rows = found.map((f) => fileRow(f, f.path)).join('');
+    rows = found.map((f) => fileRow(f, f.path, shared)).join('');
     if (!found.length) rows = `<tr><td colspan="5" class="empty">Nessun file contiene “${esc(state.search)}”.</td></tr>`;
   } else {
     const { dirs, files } = listing(snap.files, state.dir, snap.dirs || []);
@@ -507,7 +509,7 @@ function renderFiles(st) {
         <td class="num hide-sm">${num(d.count)} file</td>
         <td class="actions"><button class="icon-btn danger" title="Elimina la cartella" data-action="delete" data-path="${esc(path)}" data-dir="1">${ICON.trash}</button></td>
       </tr>`;
-    }).join('') + files.map((f) => fileRow(f, f.name)).join('');
+    }).join('') + files.map((f) => fileRow(f, f.name, shared)).join('');
     if (!dirs.length && !files.length) {
       rows = `<tr><td colspan="5" class="empty">${state.dir ? 'Cartella vuota.' : 'Archivio vuoto: carica i primi file con il pulsante qui sopra o trascinandoli nella pagina.'}</td></tr>`;
     }
@@ -528,10 +530,51 @@ function renderFiles(st) {
         <tbody>${rows}</tbody>
       </table>
     </div>
-    <p class="muted">${num(snap.files.length)} file in tutto l'archivio, ${bytes(snap.total_size)}. I file vengono ricostruiti e decifrati dal server al momento dello scaricamento.</p>`;
+    <p class="muted">${num(snap.files.length)} file in tutto l'archivio, ${bytes(snap.total_size)}. I file vengono ricostruiti e decifrati dal server al momento dello scaricamento.</p>
+    ${renderShares(st)}`;
 }
 
-function fileRow(f, label) {
+/** L'indirizzo completo di un link pubblico, a partire da quello della pagina. */
+function shareUrl(code) {
+  return new URL(`s/${code}`, document.baseURI).href;
+}
+
+function renderShares(st) {
+  const shares = st.shares || [];
+  if (!shares.length) return '';
+  const files = new Set((st.snapshot ? st.snapshot.files : []).map((f) => f.path));
+  const rows = shares.map((s) => `<tr>
+      <td><div class="fname">${ICON.link}<span title="${esc(s.path)}">${esc(s.path)}</span></div>${files.has(s.path) ? '' : ' <span class="pill bad">file non presente</span>'}</td>
+      <td class="hide-sm">${when(s.created)}</td>
+      <td>${s.expires ? when(s.expires) : 'mai'}</td>
+      <td class="num hide-sm">${num(s.downloads)}${s.last ? ` <span class="muted">(ultimo ${ago(s.last)})</span>` : ''}</td>
+      <td class="actions">
+        ${s.code ? `<button class="btn btn-sm" data-action="share-copy-row" data-code="${esc(s.code)}">Copia</button>` : ''}
+        <button class="btn btn-sm btn-danger" data-action="share-revoke" data-id="${esc(s.id)}" data-path="${esc(s.path)}">Revoca</button>
+      </td>
+    </tr>`).join('');
+  return `<div class="card">
+    <div class="section-head"><h3>Link pubblici</h3></div>
+    <p class="muted">Chi ha uno di questi link scarica il file senza password. Dopo un riavvio del server i link funzionano solo da quando qualcuno accede a questa interfaccia.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>File</th><th class="hide-sm">Creato</th><th>Scade</th><th class="num hide-sm">Scaricato</th><th></th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+  </div>`;
+}
+
+async function copyText(text, input) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Link copiato');
+  } catch {
+    // senza HTTPS il browser non dà gli appunti: si seleziona il testo da copiare a mano
+    if (input) { input.focus(); input.select(); }
+    toast('Copia non riuscita: seleziona il link e copialo a mano', 'bad');
+  }
+}
+
+function fileRow(f, label, shared = new Set()) {
   return `<tr>
     <td><div class="fname">${ICON.file}<span title="${esc(f.path)}">${esc(label)}</span></div></td>
     <td class="num">${bytes(f.size)}</td>
@@ -539,6 +582,7 @@ function fileRow(f, label) {
     <td class="num hide-sm">${num(f.chunks)} ${f.chunks === 1 ? 'blocco' : 'blocchi'}</td>
     <td class="actions">
       <a class="icon-btn" title="Scarica" href="api/download?path=${encodeURIComponent(f.path)}" download data-action="download">${ICON.download}</a>
+      <button class="icon-btn${shared.has(f.path) ? ' on' : ''}" title="${shared.has(f.path) ? 'Link pubblico attivo: creane un altro' : 'Crea un link pubblico'}" data-action="share" data-path="${esc(f.path)}">${ICON.link}</button>
       <button class="icon-btn danger" title="Elimina" data-action="delete" data-path="${esc(f.path)}">${ICON.trash}</button>
     </td>
   </tr>`;
@@ -1214,6 +1258,27 @@ document.addEventListener('submit', (ev) => {
 
 $('#wizard').addEventListener('close', stopLinkPoll);
 
+$('#share-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const dlg = $('#share-dialog');
+  const raw = $('#share-days').value;
+  try {
+    const s = await api('api/shares', { method: 'POST', body: { path: dlg.dataset.path, days: raw ? Number(raw) : null } });
+    $('#share-url').value = shareUrl(s.code);
+    $('#share-help').textContent = s.expires ? `Valido fino a ${when(s.expires)}.` : 'Valido finché non lo revochi.';
+    $('#share-new').hidden = true;
+    $('#share-done').hidden = false;
+    $('#share-submit').hidden = true;
+    $('#share-copy').hidden = false;
+    $('#share-error').hidden = true;
+    $('#share-url').select();
+    refresh();
+  } catch (e) {
+    $('#share-error').textContent = e.message;
+    $('#share-error').hidden = false;
+  }
+});
+
 $('#edit-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const dlg = $('#edit-dialog');
@@ -1279,6 +1344,37 @@ document.addEventListener('click', async (ev) => {
   }
   ev.preventDefault();
   switch (action) {
+    case 'share': {
+      const dlg = $('#share-dialog');
+      dlg.dataset.path = el.dataset.path;
+      $('#share-title').textContent = `Link pubblico per ${el.dataset.path.split('/').pop()}`;
+      $('#share-new').hidden = false;
+      $('#share-done').hidden = true;
+      $('#share-submit').hidden = false;
+      $('#share-copy').hidden = true;
+      $('#share-error').hidden = true;
+      $('#share-days').value = '7';
+      dlg.showModal();
+      return undefined;
+    }
+    case 'share-close':
+      $('#share-dialog').close();
+      return undefined;
+    case 'share-copy':
+      return copyText($('#share-url').value, $('#share-url'));
+    case 'share-copy-row':
+      return copyText(shareUrl(el.dataset.code));
+    case 'share-revoke':
+      if (await confirmDialog('Revocare il link?', `Il link a ${el.dataset.path} smette subito di funzionare. Il file resta nell'archivio.`, 'Revoca')) {
+        try {
+          await api(`api/shares?id=${encodeURIComponent(el.dataset.id)}`, { method: 'DELETE' });
+          toast('Link revocato');
+        } catch (e) {
+          toast(e.message, 'bad');
+        }
+        await refresh();
+      }
+      return undefined;
     case 'refresh-backends':
       return startJob('api/refresh', null, 'Controllo dei backend avviato');
     case 'scrub':

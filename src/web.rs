@@ -229,7 +229,39 @@ struct PendingLink {
 #[derive(Serialize, Deserialize, Default)]
 struct Persisted {
     history: Vec<Job>,
+    /// I link pubblici (dalla 0.14; i file di stato più vecchi non li hanno).
+    #[serde(default)]
+    shares: Vec<Share>,
 }
+
+/// Un link pubblico per scaricare un file senza password. Su disco c'è solo l'`id`: il codice del
+/// link è un hash con chiave dell'id (`share_code`), calcolabile solo a repository aperto.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct Share {
+    id: String,
+    path: String,
+    created: u64,
+    /// Scadenza (secondi Unix); `None`: nessuna.
+    expires: Option<u64>,
+    #[serde(default)]
+    downloads: u64,
+    #[serde(default)]
+    last: Option<u64>,
+}
+
+impl Share {
+    fn expired(&self, at: u64) -> bool {
+        self.expires.is_some_and(|e| at >= e)
+    }
+}
+
+/// Il codice di un link pubblico: 256 bit, impossibili da indovinare.
+fn share_code(key: &[u8; 32], id: &str) -> blake3::Hash {
+    blake3::keyed_hash(key, id.as_bytes())
+}
+
+/// Durata massima di un link con scadenza (10 anni).
+const SHARE_MAX_DAYS: u64 = 3650;
 
 struct Session {
     created: Instant,
@@ -250,6 +282,10 @@ struct App {
     keyfile: Mutex<Option<KeyFile>>,
     /// Collegamenti di account in corso.
     links: Mutex<HashMap<String, PendingLink>>,
+    /// Link pubblici ai file, salvati in `state` insieme alla cronologia.
+    shares: Mutex<Vec<Share>>,
+    /// Chiave dei codici dei link: c'è solo dopo il primo accesso (il repository è aperto).
+    share_key: Mutex<Option<[u8; 32]>>,
 }
 
 fn now() -> u64 {
@@ -332,6 +368,16 @@ fn error(code: u16, msg: impl Into<String>) -> Resp {
     json_resp(code, &json!({ "error": msg.into() }))
 }
 
+/// Risposta in testo semplice, per chi apre un link pubblico nel browser.
+fn plain(code: u16, msg: &str) -> Resp {
+    Response::from_string(format!("{msg}\n"))
+        .with_status_code(code)
+        .with_header(header("Content-Type", "text/plain; charset=utf-8"))
+        .with_header(header("Cache-Control", "no-store"))
+        .with_header(header("X-Robots-Tag", "noindex, nofollow"))
+        .with_header(header("X-Content-Type-Options", "nosniff"))
+}
+
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; \
                    connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
@@ -410,11 +456,11 @@ fn read_json(req: &mut Request) -> Result<Value, Resp> {
 
 impl App {
     fn new(opts: ServeOptions) -> App {
-        let history = fs::read(&opts.state)
+        let saved = fs::read(&opts.state)
             .ok()
             .and_then(|d| serde_json::from_slice::<Persisted>(&d).ok())
-            .map(|p| p.history)
             .unwrap_or_default();
+        let (history, shares) = (saved.history, saved.shares);
         App {
             opts,
             repo: Mutex::new(None),
@@ -426,11 +472,13 @@ impl App {
             opening: Mutex::new(()),
             keyfile: Mutex::new(None),
             links: Mutex::new(HashMap::new()),
+            shares: Mutex::new(shares),
+            share_key: Mutex::new(None),
         }
     }
 
     fn persist(&self) {
-        let data = Persisted { history: lock(&self.history).clone() };
+        let data = Persisted { history: lock(&self.history).clone(), shares: lock(&self.shares).clone() };
         let tmp = self.opts.state.with_extension("tmp");
         let ok = serde_json::to_vec_pretty(&data)
             .ok()
@@ -482,6 +530,15 @@ impl App {
         };
         if let Some(resp) = static_page {
             let _ = req.respond(resp);
+            return;
+        }
+        // link pubblici: senza login, solo GET (niente da proteggere dal CSRF)
+        if let Some(code) = path.strip_prefix("/s/") {
+            if method == Method::Get {
+                self.public_download(req, code.to_string());
+            } else {
+                let _ = req.respond(plain(405, "Operazione non permessa."));
+            }
             return;
         }
         if !path.starts_with("/api/") {
@@ -770,6 +827,18 @@ impl App {
                 let target = q.get("path").cloned().unwrap_or_default();
                 let r = match normalize(&target) {
                     Ok(p) if !p.is_empty() => {
+                        // i link ai file eliminati spariscono con loro: un file caricato dopo con lo
+                        // stesso nome non deve diventare pubblico per sbaglio
+                        let inside = format!("{p}/");
+                        let pruned = {
+                            let mut shares = lock(&self.shares);
+                            let before = shares.len();
+                            shares.retain(|s| s.path != p && !s.path.starts_with(&inside));
+                            before != shares.len()
+                        };
+                        if pruned {
+                            self.persist();
+                        }
                         self.start_job("delete", format!("Eliminazione di {p}"), move |repo, _| {
                             repo.lock()?;
                             let removed = repo.remove(&p)?;
@@ -789,6 +858,26 @@ impl App {
             }
             (Method::Get, "/api/download") => {
                 self.download(req, q.get("path").cloned().unwrap_or_default());
+            }
+            (Method::Post, "/api/shares") => {
+                let r = self.share_create(&mut req);
+                let _ = req.respond(r);
+            }
+            (Method::Delete, "/api/shares") => {
+                let id = q.get("id").cloned().unwrap_or_default();
+                let removed = {
+                    let mut shares = lock(&self.shares);
+                    let before = shares.len();
+                    shares.retain(|s| s.id != id);
+                    before != shares.len()
+                };
+                let r = if removed {
+                    self.persist();
+                    json_resp(200, &json!({"ok": true}))
+                } else {
+                    error(404, "link non trovato")
+                };
+                let _ = req.respond(r);
             }
             _ => {
                 let _ = req.respond(error(404, "operazione sconosciuta"));
@@ -839,6 +928,7 @@ impl App {
             Ok(repo) => {
                 *lock(&self.snapshot) = Some(take_snapshot(&repo));
                 *lock(&self.keyfile) = Some(repo.keyfile().clone());
+                *lock(&self.share_key) = Some(repo.share_key());
                 *lock(&self.repo) = Some(repo);
                 Ok(())
             }
@@ -886,7 +976,122 @@ impl App {
         let history = lock(&self.history).clone();
         let snapshot = lock(&self.snapshot).clone();
         let busy = job.as_ref().is_some_and(|j| j.state == "running");
-        json_resp(200, &json!({ "busy": busy, "job": job, "history": history, "snapshot": snapshot, "now": now() }))
+        let shares = self.share_views();
+        json_resp(200, &json!({ "busy": busy, "job": job, "history": history, "snapshot": snapshot, "shares": shares, "now": now() }))
+    }
+
+    /// I link pubblici per la pagina, con il codice (solo a repository aperto). Quelli scaduti
+    /// vengono tolti qui.
+    fn share_views(&self) -> Vec<Value> {
+        let key = *lock(&self.share_key);
+        let at = now();
+        let pruned = {
+            let mut shares = lock(&self.shares);
+            let before = shares.len();
+            shares.retain(|s| !s.expired(at));
+            before != shares.len()
+        };
+        if pruned {
+            self.persist();
+        }
+        lock(&self.shares)
+            .iter()
+            .map(|s| {
+                let code = key.map(|k| share_code(&k, &s.id).to_hex().to_string());
+                json!({ "id": s.id, "path": s.path, "created": s.created, "expires": s.expires,
+                        "downloads": s.downloads, "last": s.last, "code": code })
+            })
+            .collect()
+    }
+
+    /// Crea un link pubblico: `{"path": "...", "days": 7}` (`days` null: senza scadenza).
+    fn share_create(&self, req: &mut Request) -> Resp {
+        let v = match read_json(req) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let path = match normalize(v.get("path").and_then(Value::as_str).unwrap_or_default()) {
+            Ok(p) if !p.is_empty() => p,
+            _ => return error(400, "percorso non valido"),
+        };
+        let days = match v.get("days") {
+            None | Some(Value::Null) => None,
+            Some(d) => match d.as_u64() {
+                Some(d) if (1..=SHARE_MAX_DAYS).contains(&d) => Some(d),
+                _ => return error(400, format!("la durata va da 1 a {SHARE_MAX_DAYS} giorni, oppure nessuna scadenza")),
+            },
+        };
+        let Some(key) = *lock(&self.share_key) else {
+            return error(409, "repository non aperto");
+        };
+        // l'elenco dei file dall'istantanea: niente attesa se un'operazione occupa il repository
+        let exists = lock(&self.snapshot).as_ref().is_some_and(|s| s.files.iter().any(|f| f.path == path));
+        if !exists {
+            return error(404, format!("{path}: file non presente"));
+        }
+        let created = now();
+        let share = Share {
+            id: random_hex(16),
+            path,
+            created,
+            expires: days.map(|d| created + d * 86_400),
+            downloads: 0,
+            last: None,
+        };
+        let code = share_code(&key, &share.id).to_hex().to_string();
+        let body = json!({ "id": share.id, "path": share.path, "created": share.created, "expires": share.expires, "code": code });
+        lock(&self.shares).push(share);
+        self.persist();
+        json_resp(200, &body)
+    }
+
+    /// `GET /s/<codice>`: scarica il file di un link pubblico, senza login. Codice sbagliato, link
+    /// scaduto o file non più presente danno la stessa risposta, così non si scopre niente.
+    fn public_download(&self, req: Request, code: String) {
+        const GONE: &str = "Link non valido o scaduto.";
+        let Ok(wanted) = blake3::Hash::from_hex(code.trim_end_matches('/')) else {
+            let _ = req.respond(plain(404, GONE));
+            return;
+        };
+        let Some(key) = *lock(&self.share_key) else {
+            // dopo un riavvio, finché nessuno accede all'interfaccia il repository resta chiuso
+            let _ = req.respond(plain(503, "Il file non è disponibile in questo momento: riprova più tardi."));
+            return;
+        };
+        let at = now();
+        // il confronto fra `blake3::Hash` è a tempo costante
+        let found = lock(&self.shares).iter().find(|s| !s.expired(at) && share_code(&key, &s.id) == wanted).cloned();
+        let Some(share) = found else {
+            let _ = req.respond(plain(404, GONE));
+            return;
+        };
+        match self.fetch(&share.path) {
+            Ok((file, name)) => {
+                if let Some(s) = lock(&self.shares).iter_mut().find(|s| s.id == share.id) {
+                    s.downloads += 1;
+                    s.last = Some(at);
+                }
+                self.persist();
+                let resp = Response::from_file(file)
+                    .with_header(header("Content-Type", "application/octet-stream"))
+                    .with_header(header("Content-Disposition", &format!("attachment; filename*=UTF-8''{}", enc_filename(&name))))
+                    .with_header(header("Cache-Control", "no-store"))
+                    .with_header(header("X-Robots-Tag", "noindex, nofollow"))
+                    .with_header(header("Referrer-Policy", "no-referrer"))
+                    .with_header(header("X-Content-Type-Options", "nosniff"));
+                let _ = req.respond(resp);
+            }
+            Err((404, _)) => {
+                let _ = req.respond(plain(404, GONE));
+            }
+            Err((409, _)) => {
+                let _ = req.respond(plain(503, "Il server è occupato: riprova fra qualche minuto."));
+            }
+            Err((_, msg)) => {
+                eprintln!("attenzione: link pubblico per {}: {msg}", share.path);
+                let _ = req.respond(plain(500, "Il file non si può scaricare in questo momento: riprova più tardi."));
+            }
+        }
     }
 
     /// Avvia un'operazione in background. `work` riceve il repository e una funzione per l'avanzamento.
@@ -1180,25 +1385,38 @@ impl App {
     }
 
     fn download(&self, req: Request, path: String) {
-        let path = match normalize(&path) {
-            Ok(p) if !p.is_empty() => p,
-            _ => {
-                let _ = req.respond(error(400, "percorso non valido"));
-                return;
+        match self.fetch(&path) {
+            Ok((file, name)) => {
+                let resp = Response::from_file(file)
+                    .with_header(header("Content-Type", "application/octet-stream"))
+                    .with_header(header("Content-Disposition", &format!("attachment; filename*=UTF-8''{}", enc_filename(&name))))
+                    .with_header(header("Cache-Control", "no-store"));
+                let _ = req.respond(resp);
             }
+            Err((code, msg)) => {
+                let _ = req.respond(error(code, msg));
+            }
+        }
+    }
+
+    /// Ricostruisce un file in un file temporaneo e lo restituisce aperto (già cancellato dal disco),
+    /// con il nome da proporre a chi scarica. Errori: 400 percorso non valido, 404 file non presente,
+    /// 409 repository occupato da un'operazione, 500 lettura non riuscita.
+    fn fetch(&self, path: &str) -> Result<(fs::File, String), (u16, String)> {
+        let path = match normalize(path) {
+            Ok(p) if !p.is_empty() => p,
+            _ => return Err((400, "percorso non valido".into())),
         };
         let tmp = std::env::temp_dir().join(format!("cloudraid-download-{}", random_hex(8)));
         let result = {
             let Some(guard) = self.repo_briefly() else {
-                let _ = req.respond(error(409, "operazione in corso: riprova quando è finita"));
-                return;
+                return Err((409, "operazione in corso: riprova quando è finita".into()));
             };
             match guard.as_ref() {
                 None => Err(anyhow!("repository non aperto")),
                 Some(repo) => {
                     if !repo.index().files.contains_key(&path) {
-                        let _ = req.respond(error(404, format!("{path}: file non presente")));
-                        return;
+                        return Err((404, format!("{path}: file non presente")));
                     }
                     repo.get_file(&path, &tmp, &mut ReadStats::default())
                 }
@@ -1207,16 +1425,12 @@ impl App {
         match result.and_then(|()| fs::File::open(&tmp).map_err(Into::into)) {
             Ok(file) => {
                 let _ = fs::remove_file(&tmp); // il file aperto resta leggibile fino alla fine dell'invio
-                let name = path.rsplit('/').next().unwrap_or("file");
-                let resp = Response::from_file(file)
-                    .with_header(header("Content-Type", "application/octet-stream"))
-                    .with_header(header("Content-Disposition", &format!("attachment; filename*=UTF-8''{}", enc_filename(name))))
-                    .with_header(header("Cache-Control", "no-store"));
-                let _ = req.respond(resp);
+                let name = path.rsplit('/').next().unwrap_or("file").to_string();
+                Ok((file, name))
             }
             Err(e) => {
                 let _ = fs::remove_file(&tmp);
-                let _ = req.respond(error(500, format!("{e:#}")));
+                Err((500, format!("{e:#}")))
             }
         }
     }

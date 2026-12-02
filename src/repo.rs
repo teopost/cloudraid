@@ -550,6 +550,11 @@ impl Repo {
         &self.keyfile
     }
 
+    /// La chiave con cui l'interfaccia web calcola i codici dei link pubblici.
+    pub fn share_key(&self) -> [u8; 32] {
+        self.keys.share_key()
+    }
+
     /// La password apre questo repository? Non tocca i backend.
     pub fn verify_password(&self, password: &str) -> bool {
         crypto::unlock(&self.keyfile, password).is_ok()

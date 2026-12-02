@@ -93,6 +93,34 @@
     </form>
   </dialog>
 
+  <dialog id="share-dialog" class="dialog" aria-labelledby="share-title">
+    <form id="share-form" autocomplete="off">
+      <h3 id="share-title">Link pubblico</h3>
+      <p class="muted">Chi ha il link scarica il file senza password. Il link è lungo e casuale: non si indovina, ma
+        chiunque lo riceva può inoltrarlo. Lo puoi revocare quando vuoi.</p>
+      <div id="share-new">
+        <label class="field-label" for="share-days">Scadenza</label>
+        <select id="share-days">
+          <option value="1">1 giorno</option>
+          <option value="7" selected>7 giorni</option>
+          <option value="30">30 giorni</option>
+          <option value="">Nessuna scadenza</option>
+        </select>
+      </div>
+      <div id="share-done" hidden>
+        <label class="field-label" for="share-url">Link</label>
+        <input id="share-url" type="text" readonly spellcheck="false">
+        <p class="field-help" id="share-help"></p>
+      </div>
+      <p id="share-error" class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" data-action="share-close">Chiudi</button>
+        <button type="submit" id="share-submit" class="btn btn-primary">Crea il link</button>
+        <button type="button" id="share-copy" class="btn btn-primary" data-action="share-copy" hidden>Copia</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Procedura guidata per aggiungere uno spazio: fuori dalle viste, così gli aggiornamenti
        periodici della pagina non cancellano quello che si sta scrivendo -->
   <dialog id="wizard" class="dialog dialog-wide" aria-labelledby="wizard-title">
