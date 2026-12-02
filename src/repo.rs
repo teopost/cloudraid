@@ -238,6 +238,9 @@ pub struct RebalanceReport {
     /// Byte di frammenti per backend prima e dopo (dopo = previsto, in simulazione).
     pub before: Vec<(String, u64)>,
     pub after: Vec<(String, u64)>,
+    /// Backend utilizzabili che restano vuoti anche dopo: hanno meno spazio libero di quelli che
+    /// ricevono i frammenti, quindi fanno da riserva finché gli altri non si riempiono.
+    pub reserve: Vec<String>,
 }
 
 impl GcReport {
@@ -270,6 +273,22 @@ impl RebalanceReport {
         };
         if self.failed > 0 {
             msg += &format!("; {} non spostati (serve una verifica con riparazione)", self.failed);
+        }
+        match self.reserve.as_slice() {
+            [] => {}
+            [one] => {
+                msg += &format!(
+                    ". {one} resta vuoto: ha meno spazio libero degli altri, quindi fa da riserva e riceverà frammenti \
+                     quando gli altri spazi avranno meno posto libero di lui"
+                )
+            }
+            many => {
+                msg += &format!(
+                    ". {} restano vuoti: hanno meno spazio libero degli altri, quindi fanno da riserva e riceveranno \
+                     frammenti quando gli altri spazi avranno meno posto libero di loro",
+                    many.join(", ")
+                )
+            }
         }
         msg
     }
@@ -1866,11 +1885,25 @@ impl Repo {
         };
         let before = sorted(self.shard_load());
         let (moves, planned_load) = self.plan_rebalance();
+        // gli spazi utilizzabili che neanche il piano riempie (solo se c'è qualcosa da distribuire)
+        let reserve: Vec<String> = if self.index.chunks.is_empty() {
+            Vec::new()
+        } else {
+            let mut v: Vec<String> = self
+                .writable()
+                .into_iter()
+                .map(|i| self.backends[i].name().to_string())
+                .filter(|n| planned_load.get(n).copied().unwrap_or(0) == 0)
+                .collect();
+            v.sort();
+            v
+        };
         let mut report = RebalanceReport {
             planned: moves.len() as u64,
             planned_bytes: moves.iter().map(|m| m.len).sum(),
             before,
             after: sorted(planned_load),
+            reserve,
             ..Default::default()
         };
         if dry_run || moves.is_empty() {

@@ -852,6 +852,51 @@ impl App {
                 };
                 let _ = req.respond(r);
             }
+            (Method::Post, "/api/mkdir") => {
+                let path = match read_json(&mut req) {
+                    Ok(v) => v.get("path").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    Err(resp) => {
+                        let _ = req.respond(resp);
+                        return;
+                    }
+                };
+                let r = match normalize(&path) {
+                    Ok(p) if !p.is_empty() => self.start_job("mkdir", format!("Nuova cartella {p}"), move |repo, _| {
+                        repo.lock()?;
+                        if repo.is_dir(&p) || repo.index().files.contains_key(&p) {
+                            return Err(anyhow!("{p}: esiste già").into());
+                        }
+                        repo.mkdir(&p)?;
+                        Ok((format!("Cartella {p} creata"), None))
+                    }),
+                    _ => error(400, "nome della cartella non valido"),
+                };
+                let _ = req.respond(r);
+            }
+            (Method::Post, "/api/move") => {
+                let (from, to) = match read_json(&mut req) {
+                    Ok(v) => {
+                        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+                        (s("from"), s("to"))
+                    }
+                    Err(resp) => {
+                        let _ = req.respond(resp);
+                        return;
+                    }
+                };
+                let r = match (normalize(&from), normalize(&to)) {
+                    (Ok(from), Ok(to)) if !from.is_empty() && !to.is_empty() => {
+                        let app = self.clone();
+                        self.start_job("move", format!("Spostamento di {from} in {to}"), move |repo, _| {
+                            repo.lock()?;
+                            app.move_entry(repo, &from, &to)?;
+                            Ok((format!("{from} spostato in {to}"), None))
+                        })
+                    }
+                    _ => error(400, "percorso non valido"),
+                };
+                let _ = req.respond(r);
+            }
             (Method::Put, "/api/upload") => {
                 let r = self.upload(&mut req, q.get("path").cloned().unwrap_or_default());
                 let _ = req.respond(r);
@@ -978,6 +1023,52 @@ impl App {
         let busy = job.as_ref().is_some_and(|j| j.state == "running");
         let shares = self.share_views();
         json_resp(200, &json!({ "busy": busy, "job": job, "history": history, "snapshot": snapshot, "shares": shares, "now": now() }))
+    }
+
+    /// Sposta (o rinomina) un file o una cartella in `to`, senza mai sovrascrivere niente: cambia solo
+    /// l'indice, i frammenti restano dove sono. I link pubblici seguono il file.
+    fn move_entry(&self, repo: &mut Repo, from: &str, to: &str) -> Result<()> {
+        let is_file = repo.index().files.contains_key(from);
+        if !is_file && !repo.is_dir(from) {
+            anyhow::bail!("{from}: non presente");
+        }
+        if to.starts_with(&format!("{from}/")) {
+            anyhow::bail!("impossibile spostare {from} dentro sé stessa");
+        }
+        if repo.index().files.contains_key(to) || repo.is_dir(to) {
+            anyhow::bail!("{to}: esiste già, scegli un'altra destinazione");
+        }
+        if let Some((parent, _)) = to.rsplit_once('/') {
+            if !repo.is_dir(parent) {
+                anyhow::bail!("{parent}: la cartella di destinazione non esiste");
+            }
+        }
+        repo.rename(from, to)?;
+        // la cartella da cui si è tolto l'ultimo elemento resta, vuota (come in un file manager)
+        if let Some((parent, _)) = from.rsplit_once('/') {
+            if !repo.is_dir(parent) {
+                repo.mkdir(parent)?;
+            }
+        }
+        let inside = format!("{from}/");
+        let changed = {
+            let mut shares = lock(&self.shares);
+            let mut changed = false;
+            for s in shares.iter_mut() {
+                if s.path == from {
+                    s.path = to.to_string();
+                    changed = true;
+                } else if let Some(rest) = s.path.strip_prefix(&inside) {
+                    s.path = format!("{to}/{rest}");
+                    changed = true;
+                }
+            }
+            changed
+        };
+        if changed {
+            self.persist();
+        }
+        Ok(())
     }
 
     /// I link pubblici per la pagina, con il codice (solo a repository aperto). Quelli scaduti
@@ -1262,7 +1353,15 @@ impl App {
             let nb = NewBackend { config: BackendConfig { name: name.clone(), kind, delay_ms: 0, limit_gb }, secrets };
             setup::add_backend(&config, repo, nb)?;
             lock(&app.links).remove(&link_id);
-            Ok((format!("{name} aggiunto e provato: ora riceve i frammenti nuovi. Con \"Ribilancia\" gli passi anche una parte di quelli esistenti"), None))
+            Ok((
+                format!(
+                    "{name} aggiunto e provato. Riceve i frammenti dei file nuovi se è fra i {} spazi con più posto libero, \
+                     altrimenti resta di riserva finché gli altri non si riempiono. Con \"Ribilancia\" puoi passargli \
+                     anche una parte di quelli esistenti: il resoconto dice se resta di riserva",
+                    repo.config().data_shards + repo.config().parity_shards
+                ),
+                None,
+            ))
         })
     }
 

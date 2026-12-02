@@ -902,6 +902,43 @@ fn limite_abbassato_e_ribilanciamento() {
 }
 
 #[test]
+fn spazio_nuovo_piu_piccolo_resta_di_riserva() {
+    // sei spazi da 1 GB e uno nuovo da 0,5 GB: i blocchi vanno sui 6 con più posto libero, quindi
+    // il nuovo resta vuoto anche dopo il ribilanciamento, e il resoconto lo spiega
+    let mut lab = Lab::new(6, 4, 2);
+    for b in &mut lab.cfg.backends {
+        b.limit_gb = Some(1.0);
+    }
+    let mut repo = lab.init();
+    let samples = load_samples(&lab, &mut repo);
+    drop(repo);
+    let path = lab.tmp.path().join("acc6");
+    fs::create_dir_all(&path).unwrap();
+    lab.cfg.backends.push(BackendConfig { name: "acc6".into(), kind: BackendKind::Local { path }, delay_ms: 0, limit_gb: Some(0.5) });
+    let mut repo = lab.open();
+    repo.lock().unwrap();
+    let r = repo.rebalance(false, &mut |_, _| {}).unwrap();
+    assert_eq!(r.reserve, vec!["acc6".to_string()], "{r:?}");
+    assert_eq!(lab.shards_on(6), 0);
+    let msg = r.summary(false);
+    assert!(msg.contains("acc6 resta vuoto") && msg.contains("riserva"), "{msg}");
+    repo.unlock();
+    drop(repo);
+
+    // con più spazio degli altri invece lo riempie, e non è più di riserva
+    lab.cfg.backends[6].limit_gb = Some(2.0);
+    let mut repo = lab.open();
+    repo.lock().unwrap();
+    let r = repo.rebalance(false, &mut |_, _| {}).unwrap();
+    assert!(r.reserve.is_empty() && r.moved > 0, "{r:?}");
+    assert!(lab.shards_on(6) > 0);
+    assert!(!r.summary(false).contains("riserva"));
+    check_geometry(&repo);
+    drop(repo);
+    check_all(&lab, &lab.open(), &samples);
+}
+
+#[test]
 fn al_massimo_due_frammenti_sullo_stesso_disco() {
     // due dischi con tre cartelle ciascuno: quello delle cartelle temporanee e quello di cargo (nel
     // container dei test sono filesystem diversi; se coincidono il test non ha senso e si salta).

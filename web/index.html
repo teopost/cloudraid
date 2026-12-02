@@ -93,6 +93,20 @@
     </form>
   </dialog>
 
+  <dialog id="mkdir-dialog" class="dialog" aria-labelledby="mkdir-title">
+    <form id="mkdir-form" autocomplete="off">
+      <h3 id="mkdir-title">Nuova cartella</h3>
+      <p class="muted">Dentro <strong id="mkdir-where"></strong>.</p>
+      <label class="field-label" for="mkdir-name">Nome</label>
+      <input id="mkdir-name" type="text" required maxlength="200" spellcheck="false">
+      <p id="mkdir-error" class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" data-action="mkdir-close">Annulla</button>
+        <button type="submit" class="btn btn-primary">Crea</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="share-dialog" class="dialog" aria-labelledby="share-title">
     <form id="share-form" autocomplete="off">
       <h3 id="share-title">Link pubblico</h3>

@@ -536,3 +536,69 @@ fn link_pubblici() {
     assert_eq!(j["state"], "ok", "{j}");
     assert_eq!(public_get(&lab.base, &format!("s/{code2}")).0, 404);
 }
+
+#[test]
+fn cartelle_e_spostamenti() {
+    let lab = Lab::new();
+    let cookie = login(&lab);
+    let job = |method: &str, path: &str, body: Value| run_job(&lab, &cookie, method, path, Some(body.to_string().as_bytes()));
+    let dirs = || -> Vec<String> {
+        status(&lab, &cookie)["snapshot"]["dirs"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().to_string()).collect()
+    };
+    let files = || -> Vec<String> {
+        status(&lab, &cookie)["snapshot"]["files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap().to_string()).collect()
+    };
+
+    // nuova cartella, poi di nuovo con lo stesso nome
+    assert_eq!(job("POST", "api/mkdir", json!({"path": "foto"}))["state"], "ok");
+    assert_eq!(dirs(), vec!["foto"]);
+    let j = job("POST", "api/mkdir", json!({"path": "foto"}));
+    assert_eq!(j["state"], "error", "{j}");
+    assert!(j["message"].as_str().unwrap().contains("esiste già"));
+    assert_eq!(call(&lab, "POST", "api/mkdir", Some(&cookie), Some(br#"{"path":"../fuori"}"#), &[]).code, 400);
+
+    // un file con un link pubblico, spostato nella cartella: il link lo segue
+    let data = random("spostato", 200_000);
+    assert_eq!(run_job(&lab, &cookie, "PUT", "api/upload?path=mare.jpg", Some(&data))["state"], "ok");
+    let r = call(&lab, "POST", "api/shares", Some(&cookie), Some(br#"{"path":"mare.jpg","days":1}"#), &[]);
+    let code = r.json()["code"].as_str().unwrap().to_string();
+    let j = job("POST", "api/move", json!({"from": "mare.jpg", "to": "foto/mare.jpg"}));
+    assert_eq!(j["state"], "ok", "{j}");
+    assert_eq!(files(), vec!["foto/mare.jpg"]);
+    assert_eq!(status(&lab, &cookie)["shares"][0]["path"], "foto/mare.jpg");
+    assert!(public_get(&lab.base, &format!("s/{code}")).1 == data, "il link segue il file spostato");
+    let r = call(&lab, "GET", "api/download?path=foto/mare.jpg", Some(&cookie), None, &[]);
+    assert!(r.body == data);
+
+    // niente sovrascritture, niente cartelle dentro sé stesse, niente destinazioni inesistenti
+    assert_eq!(run_job(&lab, &cookie, "PUT", "api/upload?path=mare.jpg", Some(b"altro"))["state"], "ok");
+    let j = job("POST", "api/move", json!({"from": "mare.jpg", "to": "foto/mare.jpg"}));
+    assert_eq!(j["state"], "error", "{j}");
+    assert!(call(&lab, "GET", "api/download?path=foto/mare.jpg", Some(&cookie), None, &[]).body == data, "niente sovrascritto");
+    assert_eq!(job("POST", "api/mkdir", json!({"path": "foto/sotto"}))["state"], "ok");
+    assert_eq!(job("POST", "api/move", json!({"from": "foto", "to": "foto/sotto/foto"}))["state"], "error");
+    assert_eq!(job("POST", "api/move", json!({"from": "mare.jpg", "to": "non/esiste/mare.jpg"}))["state"], "error");
+    assert_eq!(job("POST", "api/move", json!({"from": "nessuno.txt", "to": "foto/nessuno.txt"}))["state"], "error");
+
+    // una cartella intera dentro un'altra, con i link dei file che contiene
+    assert_eq!(job("POST", "api/mkdir", json!({"path": "vacanze"}))["state"], "ok");
+    let j = job("POST", "api/move", json!({"from": "foto", "to": "vacanze/foto"}));
+    assert_eq!(j["state"], "ok", "{j}");
+    let mut f = files();
+    f.sort();
+    assert_eq!(f, vec!["mare.jpg", "vacanze/foto/mare.jpg"]);
+    assert!(dirs().contains(&"vacanze/foto/sotto".to_string()), "{:?}", dirs());
+    assert_eq!(status(&lab, &cookie)["shares"][0]["path"], "vacanze/foto/mare.jpg");
+    assert!(public_get(&lab.base, &format!("s/{code}")).1 == data);
+
+    // togliendo l'ultimo file da una cartella, la cartella resta
+    let j = job("POST", "api/move", json!({"from": "vacanze/foto/mare.jpg", "to": "spiaggia.jpg"}));
+    assert_eq!(j["state"], "ok", "{j}");
+    let st = status(&lab, &cookie);
+    assert!(st["snapshot"]["dirs"].as_array().unwrap().iter().any(|d| d == "vacanze/foto"), "{}", st["snapshot"]["dirs"]);
+
+    // tutto salvato nell'indice: un'altra apertura vede le stesse cose
+    let repo = Repo::open(lab.cfg.clone(), PW).unwrap();
+    assert!(repo.index().files.contains_key("spiaggia.jpg"));
+    assert!(repo.is_dir("vacanze/foto/sotto"));
+}

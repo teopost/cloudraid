@@ -157,6 +157,7 @@ input[type=password], input[type=search], input[type=text], select {
 .banner strong { display: block; font-size: 1.02rem; }
 .banner p { margin: .15rem 0 0; font-size: .92rem; color: var(--text); opacity: .85; }
 .banner.ok { background: var(--ok-soft); color: var(--ok); }
+.banner.info { background: var(--accent-soft); color: var(--accent); }
 .banner.warn { background: var(--warn-soft); color: var(--warn); }
 .banner.bad { background: var(--bad-soft); color: var(--bad); }
 
@@ -363,3 +364,9 @@ td.msg { max-width: 420px; }
 .strip-item .strip-more { margin-left: auto; font-weight: 500; opacity: .8; text-decoration: underline; }
 details.why summary { cursor: pointer; }
 details.why p { margin-top: .4rem; }
+
+/* spostamento con il trascinamento */
+tr[draggable="true"] { cursor: grab; }
+tr.drop-over td, a.drop-over { background: var(--accent-soft); }
+tr.drop-over td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+a.drop-over { border-radius: var(--radius-sm); outline: 2px dashed var(--accent); }

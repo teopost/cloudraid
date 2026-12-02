@@ -110,7 +110,8 @@ serve più.
 ## Interfaccia web
 
 `cloudraid serve` avvia un'interfaccia di amministrazione: stato dei backend e della ridondanza, file (sfoglia, cerca,
-carica anche trascinando, scarica, elimina), verifica e riparazione con l'avanzamento, lock, cronologia delle operazioni.
+carica anche trascinando, scarica, elimina, crea cartelle, sposta file e cartelle trascinandoli su una cartella o sul
+percorso in alto), verifica e riparazione con l'avanzamento, lock, cronologia delle operazioni.
 
 - **Accesso con la password del repository.** Il server parte bloccato e non salva la password da nessuna parte: il primo
   accesso apre il repository (con i backend cloud può richiedere qualche decina di secondi), che poi resta aperto in memoria
@@ -327,7 +328,9 @@ niente:
   - spazio quasi esaurito.
 - **Ribilanciamento:** sposta il frammento di ogni blocco dal backend con meno spazio libero a quello con più spazio
   libero, se la differenza vale il traffico. Un backend oltre il suo limite cede frammenti per primo. Anche dismissione
-  e riparazione scelgono il backend con più spazio libero.
+  e riparazione scelgono il backend con più spazio libero. Un backend vuoto con meno spazio libero dei k + m più
+  capienti resta vuoto anche dopo: fa da **riserva** finché gli altri non si riempiono. Il resoconto del ribilanciamento
+  lo dice, e la pagina Spazi lo mostra come "vuoto, di riserva" (dalla 0.15).
 
 ### Pulizia e ribilanciamento
 
@@ -416,3 +419,4 @@ data/ab/abcd…ef.0 … .5         frammenti: <id del blocco>.<numero del framme
 | 4 | Pulizia dei frammenti orfani (`gc`) e ribilanciamento (`rebalance`), da riga di comando e interfaccia web | fatta |
 | 6 | Backend nativi (WebDAV, S3, Dropbox, OneDrive, Google Drive) senza rclone, credenziali cifrate, pagina Spazi con aggiunta guidata | fatta |
 | 7 | Link pubblici per scaricare un file senza password, con scadenza e revoca (v0.14.0) | fatta |
+| 7b | Cartelle nuove e spostamenti con il trascinamento nell'interfaccia web; spazi di riserva spiegati (v0.15.0) | fatta |

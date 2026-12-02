@@ -12,6 +12,7 @@ const state = {
   uploads: [],         // { name, dest, size, sent, phase: 'invio'|'attesa'|'fatto'|'errore', msg }
   timer: null,
   lastJobId: null,
+  dragging: null,      // percorso della riga che si sta trascinando nella vista File
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -226,6 +227,8 @@ function render() {
     $('#busy-label').textContent = `${st.job.label}${pct}`;
   }
   const view = $(`#view-${state.view}`);
+  // durante un trascinamento la vista non si ridisegna: sparirebbero l'elemento trascinato e le destinazioni
+  if (state.dragging) return;
   const html = { panoramica: renderOverview, file: renderFiles, spazi: renderSpaces, manutenzione: renderMaintenance, attivita: renderActivity }[state.view](st);
   // non ridisegnare la vista File mentre si scrive nella ricerca
   const active = document.activeElement;
@@ -489,8 +492,8 @@ function renderFiles(st) {
   const q = state.search.trim().toLowerCase();
   const shared = new Set((st.shares || []).map((s) => s.path));
   const parts = state.dir ? state.dir.split('/') : [];
-  const crumbs = [`<a href="#file/">Archivio</a>`]
-    .concat(parts.map((p, i) => (i === parts.length - 1 ? `<span class="here">${esc(p)}</span>` : `<a href="${fileHref(parts.slice(0, i + 1).join('/'))}">${esc(p)}</a>`)))
+  const crumbs = [`<a href="#file/" data-drop="">Archivio</a>`]
+    .concat(parts.map((p, i) => (i === parts.length - 1 ? `<span class="here">${esc(p)}</span>` : `<a href="${fileHref(parts.slice(0, i + 1).join('/'))}" data-drop="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</a>`)))
     .join('<span class="sep">/</span>');
 
   let rows;
@@ -502,7 +505,7 @@ function renderFiles(st) {
     const { dirs, files } = listing(snap.files, state.dir, snap.dirs || []);
     rows = dirs.map((d) => {
       const path = state.dir ? `${state.dir}/${d.name}` : d.name;
-      return `<tr>
+      return `<tr draggable="true" data-drag="${esc(path)}" data-drop="${esc(path)}">
         <td><div class="fname dir">${ICON.folder}<a class="dirlink" href="${fileHref(path)}">${esc(d.name)}</a></div></td>
         <td class="num">${bytes(d.size)}</td>
         <td class="hide-sm">${d.mtime ? when(d.mtime) : '-'}</td>
@@ -520,6 +523,7 @@ function renderFiles(st) {
       <div class="crumbs">${crumbs}</div>
       <div class="toolbar">
         <input id="search" class="search" type="search" placeholder="Cerca nell'archivio" value="${esc(state.search)}">
+        <button class="btn" data-action="mkdir">${ICON.folder} Nuova cartella</button>
         <button class="btn btn-primary" data-action="upload">${ICON.upload} Carica</button>
       </div>
     </div>
@@ -530,7 +534,8 @@ function renderFiles(st) {
         <tbody>${rows}</tbody>
       </table>
     </div>
-    <p class="muted">${num(snap.files.length)} file in tutto l'archivio, ${bytes(snap.total_size)}. I file vengono ricostruiti e decifrati dal server al momento dello scaricamento.</p>
+    <p class="muted">${num(snap.files.length)} file in tutto l'archivio, ${bytes(snap.total_size)}. I file vengono ricostruiti e decifrati dal server al momento dello scaricamento.
+      Per spostare un file o una cartella, trascinalo su una cartella o su un nome nel percorso in alto.</p>
     ${renderShares(st)}`;
 }
 
@@ -575,7 +580,7 @@ async function copyText(text, input) {
 }
 
 function fileRow(f, label, shared = new Set()) {
-  return `<tr>
+  return `<tr draggable="true" data-drag="${esc(f.path)}">
     <td><div class="fname">${ICON.file}<span title="${esc(f.path)}">${esc(label)}</span></div></td>
     <td class="num">${bytes(f.size)}</td>
     <td class="hide-sm">${f.mtime ? when(f.mtime) : '-'}</td>
@@ -684,10 +689,66 @@ document.addEventListener('dragleave', () => {
   dragDepth = Math.max(0, dragDepth - 1);
   if (!dragDepth) $('#dropzone').hidden = true;
 });
-document.addEventListener('dragover', (e) => { if (state.view === 'file') e.preventDefault(); });
+// spostare file e cartelle dentro l'archivio: si trascina una riga su una cartella o sul percorso in alto
+const DRAG_TYPE = 'application/x-cloudraid-path';
+const dropTarget = (e) => {
+  const t = e.target.closest && e.target.closest('[data-drop]');
+  if (!t || !state.dragging) return null;
+  const dest = t.dataset.drop;
+  const from = state.dragging;
+  // non dentro sé stesso, non dove sta già
+  if (dest === from || dest.startsWith(`${from}/`)) return null;
+  const parent = from.includes('/') ? from.slice(0, from.lastIndexOf('/')) : '';
+  if (dest === parent) return null;
+  return t;
+};
+const clearDropMarks = () => $$('.drop-over').forEach((el) => el.classList.remove('drop-over'));
+document.addEventListener('dragstart', (e) => {
+  const row = e.target.closest && e.target.closest('[data-drag]');
+  if (!row || state.view !== 'file') return;
+  if (state.status && state.status.busy) {
+    e.preventDefault();
+    toast("Un'operazione è in corso: potrai spostare quando finisce", 'bad');
+    return;
+  }
+  state.dragging = row.dataset.drag;
+  e.dataTransfer.setData(DRAG_TYPE, state.dragging);
+  e.dataTransfer.effectAllowed = 'move';
+});
+document.addEventListener('dragend', () => {
+  state.dragging = null;
+  clearDropMarks();
+  render();
+});
+document.addEventListener('dragover', (e) => {
+  if (state.view !== 'file') return;
+  if (state.dragging) {
+    const t = dropTarget(e);
+    clearDropMarks();
+    if (t) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      t.classList.add('drop-over');
+    }
+    return;
+  }
+  e.preventDefault();
+});
 document.addEventListener('drop', (e) => {
   if (state.view !== 'file') return;
   e.preventDefault();
+  if (state.dragging) {
+    const t = dropTarget(e);
+    const from = state.dragging;
+    state.dragging = null;
+    clearDropMarks();
+    if (t) {
+      const name = from.split('/').pop();
+      const to = t.dataset.drop ? `${t.dataset.drop}/${name}` : name;
+      startJob('api/move', { from, to }, `Spostamento di ${name} in ${t.dataset.drop || 'Archivio'}`);
+    }
+    return;
+  }
   dragDepth = 0;
   $('#dropzone').hidden = true;
   if (e.dataTransfer && e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
@@ -838,6 +899,18 @@ const SPACE_TYPES = {
 
 const typeLabel = (t) => (SPACE_TYPES[t] ? SPACE_TYPES[t].short : t);
 
+/**
+ * Uno spazio vuoto è "di riserva" se almeno k + m altri spazi utilizzabili hanno più posto libero:
+ * i blocchi vanno sugli spazi con più posto, quindi lui non riceve niente (e il ribilanciamento non
+ * gli sposta niente) finché sugli altri non resta meno posto libero di quanto ne ha lui.
+ * Spazio libero non noto (null) conta come il più grande, come fa il server.
+ */
+function isReserve(b, snap) {
+  if (b.retired || !b.available || b.free == null) return false;
+  const roomier = snap.backends.filter((o) => o.name !== b.name && !o.retired && o.available && (o.free == null || o.free > b.free));
+  return roomier.length >= snap.data_shards + snap.parity_shards;
+}
+
 function renderSpaces(st) {
   const snap = st.snapshot;
   if (!snap) return '<div class="card empty">Caricamento…</div>';
@@ -845,12 +918,15 @@ function renderSpaces(st) {
   const m = snap.parity_shards;
   const dis = st.busy ? 'disabled' : '';
   const active = snap.backends.filter((b) => !b.retired);
-  const fresh = snap.backends.filter((b) => !b.retired && b.available && b.shards === 0);
+  const empty = snap.backends.filter((b) => !b.retired && b.available && b.shards === 0);
+  const fresh = empty.filter((b) => !isReserve(b, snap));
+  const reserve = empty.filter((b) => isReserve(b, snap));
   const rows = snap.backends.map((b) => {
     let state;
     if (b.retired && b.shards === 0) state = ['ok', 'dismesso, si può togliere'];
     else if (b.retired) state = ['warn', `in dismissione, ${num(b.shards)} frammenti da spostare`];
     else if (!b.available) state = ['bad', 'non raggiungibile'];
+    else if (b.shards === 0 && isReserve(b, snap)) state = ['run', 'vuoto, di riserva'];
     else if (b.shards === 0) state = ['run', 'nuovo, ancora vuoto'];
     else state = ['ok', 'in uso'];
     const actions = [`<button class="btn btn-ghost btn-sm" data-action="edit-space" data-name="${esc(b.name)}" ${dis}>Modifica</button>`];
@@ -892,8 +968,14 @@ function renderSpaces(st) {
     </div>
     ${fresh.length && snap.chunks > 0 ? `
     <div class="banner warn"><div>${ICON.warn}</div><div><strong>${fresh.length === 1 ? `${esc(fresh[0].name)} è ancora vuoto` : `${fresh.length} spazi sono ancora vuoti`}</strong>
-      <p>Riceve i pezzi dei file nuovi. Con il ribilanciamento gli passi subito anche una parte di quelli già salvati.</p>
+      <p>${fresh.length === 1 ? 'Ha' : 'Hanno'} più posto libero di altri spazi, quindi ${fresh.length === 1 ? 'riceve' : 'ricevono'} i pezzi dei file nuovi. Con il ribilanciamento ${fresh.length === 1 ? 'gli passi' : 'passi loro'} subito anche una parte di quelli già salvati.</p>
       <div class="card-actions"><button class="btn btn-sm" data-action="rebalance" ${dis}>Ribilancia ora</button></div></div></div>` : ''}
+    ${reserve.length && snap.chunks > 0 ? `
+    <div class="banner info"><div>${ICON.ok}</div><div><strong>${reserve.length === 1 ? `${esc(reserve[0].name)} è vuoto e fa da riserva` : `${reserve.map((b) => esc(b.name)).join(', ')} sono vuoti e fanno da riserva`}</strong>
+      <p>Ogni file va sui ${k + m} spazi con più posto libero, e ${reserve.length === 1 ? 'questo ne ha' : 'questi ne hanno'} meno degli altri: per ora non ${reserve.length === 1 ? 'riceve' : 'ricevono'} niente, e il ribilanciamento non cambia le cose.
+        ${reserve.length === 1 ? 'Comincerà' : 'Cominceranno'} a ricevere pezzi quando sugli altri spazi resterà meno posto libero (${reserve.map((b) => `${esc(b.name)}: ${bytes(b.free)}`).join(', ')}).
+        Per usarlo subito, alza il suo spazio allocato con "Modifica" sopra quello degli spazi più piccoli, poi ribilancia.
+        La protezione dei dati non cambia: si possono sempre perdere ${m} spazi qualsiasi.</p></div></div>` : ''}
     <div class="spaces">${rows}</div>
     <p class="note">Per sostituire un account: aggiungi quello nuovo, poi "Dismetti" su quello vecchio. Quando è vuoto lo puoi togliere.</p>`;
 }
@@ -1258,6 +1340,26 @@ document.addEventListener('submit', (ev) => {
 
 $('#wizard').addEventListener('close', stopLinkPoll);
 
+$('#mkdir-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const name = $('#mkdir-name').value.trim();
+  const err = (msg) => { $('#mkdir-error').textContent = msg; $('#mkdir-error').hidden = false; };
+  if (!name || name === '.' || name === '..' || name.includes('/')) return err('Scrivi un nome senza "/".');
+  const path = state.dir ? `${state.dir}/${name}` : name;
+  const snap = state.status && state.status.snapshot;
+  const taken = snap && (snap.files.some((f) => f.path === path || f.path.startsWith(`${path}/`)) || (snap.dirs || []).includes(path));
+  if (taken) return err(`In questa cartella c'è già "${name}".`);
+  try {
+    await api('api/mkdir', { method: 'POST', body: { path } });
+    $('#mkdir-dialog').close();
+    toast(`Creazione di ${name} avviata`);
+    await refresh();
+  } catch (e) {
+    err(e.message);
+  }
+  return undefined;
+});
+
 $('#share-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const dlg = $('#share-dialog');
@@ -1357,6 +1459,18 @@ document.addEventListener('click', async (ev) => {
       dlg.showModal();
       return undefined;
     }
+    case 'mkdir': {
+      const dlg = $('#mkdir-dialog');
+      $('#mkdir-where').textContent = state.dir || 'Archivio';
+      $('#mkdir-name').value = '';
+      $('#mkdir-error').hidden = true;
+      dlg.showModal();
+      $('#mkdir-name').focus();
+      return undefined;
+    }
+    case 'mkdir-close':
+      $('#mkdir-dialog').close();
+      return undefined;
     case 'share-close':
       $('#share-dialog').close();
       return undefined;

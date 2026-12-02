@@ -33,8 +33,12 @@ Piani gratuiti verificati il **21/11/2026**. Cambiano spesso, quindi controllali
   non danno ridondanza vera: se quel provider ha un guasto, li perdi tutti insieme.
 - **Non toccare i file sugli spazi.** Nella cartella `cloudraid` di ogni servizio ci sono frammenti cifrati con nomi
   incomprensibili: non vanno modificati, spostati o cancellati a mano. Per svuotare uno spazio si usa **Dismetti**.
-- **Dopo aver aggiunto uno spazio** premi **Ribilancia ora**: una parte dei dati esistenti viene spostata sullo spazio
-  nuovo.
+- **Dopo aver aggiunto uno spazio** premi **Ribilancia ora**: se lo spazio nuovo ha più posto libero di altri, riceve
+  una parte dei dati esistenti. Se invece ha **meno posto libero** dei 6 spazi più capienti, resta vuoto e fa da
+  **riserva**: la pagina Spazi lo indica come "vuoto, di riserva" e il ribilanciamento lo scrive nel resoconto. Comincerà
+  a ricevere dati quando sugli altri resterà meno posto libero di quanto ne ha lui. Per usarlo subito, alza il suo
+  spazio allocato (con **Modifica**) sopra quello degli spazi più piccoli e ribilancia. La protezione non cambia: i file
+  stanno comunque su 6 spazi diversi.
 
 ## Riepilogo
 
