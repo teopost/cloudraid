@@ -13,6 +13,7 @@ const state = {
   timer: null,
   lastJobId: null,
   dragging: null,      // percorso della riga che si sta trascinando nella vista File
+  menu: null,          // riga di cui è aperto il menu delle azioni
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -76,6 +77,8 @@ const ICON = {
   download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>',
   upload: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>',
+  more: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>',
+  info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>',
   link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>',
   refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>',
 };
@@ -228,7 +231,7 @@ function render() {
   }
   const view = $(`#view-${state.view}`);
   // durante un trascinamento la vista non si ridisegna: sparirebbero l'elemento trascinato e le destinazioni
-  if (state.dragging) return;
+  if (state.dragging || state.menu) return;
   const html = { panoramica: renderOverview, file: renderFiles, spazi: renderSpaces, manutenzione: renderMaintenance, attivita: renderActivity }[state.view](st);
   // non ridisegnare la vista File mentre si scrive nella ricerca
   const active = document.activeElement;
@@ -510,7 +513,7 @@ function renderFiles(st) {
         <td class="num">${bytes(d.size)}</td>
         <td class="hide-sm">${d.mtime ? when(d.mtime) : '-'}</td>
         <td class="num hide-sm">${num(d.count)} file</td>
-        <td class="actions"><button class="icon-btn danger" title="Elimina la cartella" data-action="delete" data-path="${esc(path)}" data-dir="1">${ICON.trash}</button></td>
+        <td class="actions"><button class="icon-btn" title="Azioni" aria-haspopup="menu" data-action="menu" data-path="${esc(path)}" data-dir="1">${ICON.more}</button></td>
       </tr>`;
     }).join('') + files.map((f) => fileRow(f, f.name, shared)).join('');
     if (!dirs.length && !files.length) {
@@ -586,9 +589,7 @@ function fileRow(f, label, shared = new Set()) {
     <td class="hide-sm">${f.mtime ? when(f.mtime) : '-'}</td>
     <td class="num hide-sm">${num(f.chunks)} ${f.chunks === 1 ? 'blocco' : 'blocchi'}</td>
     <td class="actions">
-      <a class="icon-btn" title="Scarica" href="api/download?path=${encodeURIComponent(f.path)}" download data-action="download">${ICON.download}</a>
-      <button class="icon-btn${shared.has(f.path) ? ' on' : ''}" title="${shared.has(f.path) ? 'Link pubblico attivo: creane un altro' : 'Crea un link pubblico'}" data-action="share" data-path="${esc(f.path)}">${ICON.link}</button>
-      <button class="icon-btn danger" title="Elimina" data-action="delete" data-path="${esc(f.path)}">${ICON.trash}</button>
+      <button class="icon-btn${shared.has(f.path) ? ' on' : ''}" title="${shared.has(f.path) ? 'Azioni (ha un link pubblico)' : 'Azioni'}" aria-haspopup="menu" data-action="menu" data-path="${esc(f.path)}">${ICON.more}</button>
     </td>
   </tr>`;
 }
@@ -1431,12 +1432,178 @@ function renderActivity(st) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Menu delle azioni di una riga
+
+function openMenu(btn) {
+  const path = btn.dataset.path;
+  const isDir = btn.dataset.dir === '1';
+  const menu = $('#row-menu');
+  const share = ((state.status && state.status.shares) || []).find((s) => s.path === path && s.code);
+  const p = esc(path);
+  menu.innerHTML = isDir
+    ? `<a role="menuitem" href="${fileHref(path)}" data-action="menu-open">${ICON.folder} Apri</a>
+       <hr><button role="menuitem" class="danger" data-action="delete" data-path="${p}" data-dir="1">${ICON.trash} Elimina</button>`
+    : `<a role="menuitem" href="api/download?path=${encodeURIComponent(path)}" download data-action="download">${ICON.download} Scarica</a>
+       ${share
+    ? `<button role="menuitem" data-action="share-copy-row" data-code="${esc(share.code)}">${ICON.link} Copia link pubblico</button>`
+    : `<button role="menuitem" data-action="share" data-path="${p}">${ICON.link} Crea link pubblico…</button>`}
+       <button role="menuitem" data-action="info" data-path="${p}">${ICON.info} Informazioni</button>
+       <hr><button role="menuitem" class="danger" data-action="delete" data-path="${p}">${ICON.trash} Elimina</button>`;
+  state.menu = path;
+  menu.hidden = false;
+  // sotto il pulsante, allineato a destra; sopra se in fondo alla finestra non c'è posto
+  const r = btn.getBoundingClientRect();
+  const h = menu.offsetHeight;
+  menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
+  menu.style.top = `${r.bottom + 4 + h > window.innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4}px`;
+  const first = menu.querySelector('a, button');
+  if (first) first.focus();
+}
+
+function closeMenu() {
+  if (!state.menu) return;
+  state.menu = null;
+  $('#row-menu').hidden = true;
+  render();
+}
+
+document.addEventListener('keydown', (e) => {
+  if (!state.menu) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeMenu();
+  } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const items = $$('#row-menu a, #row-menu button');
+    const i = items.indexOf(document.activeElement);
+    items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+  }
+});
+window.addEventListener('scroll', closeMenu, true);
+window.addEventListener('resize', closeMenu);
+
+// ---------------------------------------------------------------------------------------------
+// Informazioni su un file: come sono distribuiti i suoi frammenti
+
+/** Colore fisso di uno spazio: il suo posto nella configurazione (8 colori, poi "altri"). */
+function seriesClass(name) {
+  const i = ((state.status && state.status.snapshot && state.status.snapshot.backends) || []).findIndex((b) => b.name === name);
+  return i >= 0 && i < 8 ? `v${i + 1}` : 'vo';
+}
+
+
+function donut(parts, total) {
+  const R = 92;
+  const r = 60;
+  const c = 100;
+  const pt = (rad, ang) => `${(c + rad * Math.sin(ang)).toFixed(2)} ${(c - rad * Math.cos(ang)).toFixed(2)}`;
+  let a = 0;
+  const slices = parts.map((p, i) => {
+    if (parts.length === 1) {
+      // un solo spazio: un anello intero (un arco di 360° non si disegna)
+      return `<circle class="slice ${p.cls}" data-slice="${i}" cx="${c}" cy="${c}" r="${(R + r) / 2}" fill="none" stroke-width="${R - r}"></circle>`;
+    }
+    const sweep = (p.bytes / total) * 2 * Math.PI;
+    const large = sweep > Math.PI ? 1 : 0;
+    const d = `M ${pt(R, a)} A ${R} ${R} 0 ${large} 1 ${pt(R, a + sweep)} L ${pt(r, a + sweep)} A ${r} ${r} 0 ${large} 0 ${pt(r, a)} Z`;
+    a += sweep;
+    return `<path class="slice ${p.cls}" data-slice="${i}" d="${d}"></path>`;
+  }).join('');
+  return `<svg class="donut" viewBox="0 0 200 200" role="img" aria-label="Distribuzione del file sugli spazi">${slices}
+    <text class="c1" x="100" y="94" text-anchor="middle" id="donut-l1"></text>
+    <text class="c2" x="100" y="116" text-anchor="middle" id="donut-l2"></text></svg>`;
+}
+
+function setDonutCenter(l1, l2) {
+  const a = $('#donut-l1');
+  const b = $('#donut-l2');
+  if (a) a.textContent = l1;
+  if (b) b.textContent = l2;
+}
+
+async function openInfo(path) {
+  const dlg = $('#info-dialog');
+  const body = $('#info-body');
+  const title = `<h3 id="info-title">${esc(path.split('/').pop())}</h3>`;
+  body.innerHTML = `${title}<p class="muted"><span class="spinner"></span> Lettura dell'indice…</p>`;
+  dlg.showModal();
+  let info;
+  try {
+    info = await api(`api/fileinfo?path=${encodeURIComponent(path)}`);
+  } catch (e) {
+    body.innerHTML = `${title}<p class="form-error">${esc(e.message)}</p>`;
+    return;
+  }
+  // gli spazi nell'ordine della configurazione: colori e posizione nell'anello non cambiano da un file all'altro
+  const order = ((state.status && state.status.snapshot && state.status.snapshot.backends) || []).map((b) => b.name);
+  const rank = (n) => { const i = order.indexOf(n); return i < 0 ? order.length : i; };
+  const parts = info.spaces.filter((s) => s.bytes > 0).sort((x, y) => rank(x.name) - rank(y.name) || x.name.localeCompare(y.name))
+    .map((s) => ({ ...s, cls: seriesClass(s.name) }));
+  const total = parts.reduce((t, p) => t + p.bytes, 0);
+  const minM = info.geometry.length ? Math.min(...info.geometry.map((g) => g.m)) : 0;
+  const geo = info.geometry.map((g) => `${g.k} + ${g.m}`).join(', ');
+  const shares = ((state.status && state.status.shares) || []).filter((s) => s.path === info.path).length;
+  const rows = parts.map((p, i) => `<tr data-slice="${i}">
+      <td><span class="swatch ${p.cls}"></span>${esc(p.name)}</td>
+      <td class="num">${num(p.shards)}</td>
+      <td class="num">${bytes(p.bytes)}</td>
+      <td class="num">${pct((100 * p.bytes) / total)}</td>
+    </tr>`).join('');
+  body.innerHTML = `
+    <h3 id="info-title">${esc(info.path.split('/').pop())}</h3>
+    ${info.path.includes('/') ? `<p class="muted">in ${esc(info.path.slice(0, info.path.lastIndexOf('/')))}</p>` : ''}
+    <dl class="facts">
+      <dt>Dimensione</dt><dd>${bytes(info.size)}</dd>
+      <dt>Modificato</dt><dd>${info.mtime ? when(info.mtime) : '-'}</dd>
+      <dt>Blocchi</dt><dd>${num(info.chunks)}${info.unique_chunks !== info.chunks ? ` (${num(info.unique_chunks)} diversi)` : ''}, ognuno diviso in ${geo || '-'} pezzi</dd>
+      <dt>Occupa sugli spazi</dt><dd>${bytes(info.stored)}${info.size ? ` (${(info.stored / info.size).toLocaleString('it-IT', { maximumFractionDigits: 2 })} volte il file, per la ridondanza)` : ''}</dd>
+      <dt>Protezione</dt><dd>${minM ? `si possono perdere ${minM} spazi qualsiasi senza perdere il file` : '-'}</dd>
+      <dt>Link pubblici</dt><dd>${shares ? num(shares) : 'nessuno'}</dd>
+    </dl>
+    ${parts.length ? `<div class="dist">
+      ${donut(parts, total)}
+      <table>
+        <thead><tr><th>Spazio</th><th class="num">Frammenti</th><th class="num">Byte</th><th class="num">Quota</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>` : '<p class="muted">Il file è vuoto: non ha frammenti.</p>'}`;
+  const reset = () => setDonutCenter(`${parts.length} spazi`, bytes(total));
+  reset();
+  // passando su una fetta o su una riga: le altre sbiadiscono e al centro compaiono nome e quota
+  const focus = (i) => {
+    const svg = $('.donut', body);
+    if (!svg) return;
+    svg.classList.toggle('focus', i != null);
+    $$('[data-slice]', body).forEach((el) => el.classList.toggle('hl', el.dataset.slice === String(i)));
+    if (i == null) reset();
+    else setDonutCenter(parts[i].name, `${bytes(parts[i].bytes)} · ${pct((100 * parts[i].bytes) / total)}`);
+  };
+  body.onmouseover = (e) => {
+    const t = e.target.closest('[data-slice]');
+    focus(t ? Number(t.dataset.slice) : null);
+  };
+  body.onmouseleave = () => focus(null);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Azioni
 
 document.addEventListener('click', async (ev) => {
   const el = ev.target.closest('[data-action]');
+  if (state.menu) {
+    // un altro clic sul pulsante del menu aperto lo chiude e basta
+    if (el && el.dataset.action === 'menu' && el.dataset.path === state.menu) {
+      ev.preventDefault();
+      closeMenu();
+      return;
+    }
+    // un clic su una voce o fuori dal menu lo chiude (la voce poi fa il suo lavoro)
+    const inMenu = ev.target.closest('#row-menu');
+    if (el || !inMenu) closeMenu();
+  }
   if (!el) return;
   const action = el.dataset.action;
+  if (action === 'menu-open') return;
   if (action === 'download') {
     if (state.status && state.status.busy) {
       ev.preventDefault();
@@ -1446,6 +1613,12 @@ document.addEventListener('click', async (ev) => {
   }
   ev.preventDefault();
   switch (action) {
+    case 'menu':
+      return openMenu(el);
+    case 'info':
+      return openInfo(el.dataset.path);
+    case 'info-close':
+      return $('#info-dialog').close();
     case 'share': {
       const dlg = $('#share-dialog');
       dlg.dataset.path = el.dataset.path;

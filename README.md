@@ -110,8 +110,8 @@ serve più.
 ## Interfaccia web
 
 `cloudraid serve` avvia un'interfaccia di amministrazione: stato dei backend e della ridondanza, file (sfoglia, cerca,
-carica anche trascinando, scarica, elimina, crea cartelle, sposta file e cartelle trascinandoli su una cartella o sul
-percorso in alto), verifica e riparazione con l'avanzamento, lock, cronologia delle operazioni.
+carica anche trascinando, crea cartelle, sposta file e cartelle trascinandoli su una cartella o sul percorso in alto;
+un menu per ogni riga con Scarica, link pubblico, **Informazioni** ed Elimina), verifica e riparazione con l'avanzamento, lock, cronologia delle operazioni.
 
 - **Accesso con la password del repository.** Il server parte bloccato e non salva la password da nessuna parte: il primo
   accesso apre il repository (con i backend cloud può richiedere qualche decina di secondi), che poi resta aperto in memoria
@@ -124,8 +124,12 @@ percorso in alto), verifica e riparazione con l'avanzamento, lock, cronologia de
 - Lo scaricamento ricostruisce e decifra il file sul server; durante un'operazione lunga viene rifiutato (409).
 - Protezioni: richieste di modifica solo con l'intestazione `X-Cloudraid: 1` (CSRF), Content-Security-Policy senza script né stili
   inline, nessuna libreria esterna.
+- **Informazioni** su un file (dalla 0.16, `GET api/fileinfo`): dimensione, blocchi e pezzi, spazio occupato con la
+  ridondanza, quanti spazi si possono perdere, e un grafico ad anello con la tabella di quanti frammenti e byte del file
+  stanno su ogni spazio. Ogni spazio ha sempre lo stesso colore (il suo posto nella configurazione, palette validata per
+  il daltonismo in tema chiaro e scuro); i valori esatti sono nella tabella.
 - Cronologia delle operazioni e link pubblici in `config/web-state.json` (niente segreti).
-- **Link pubblici** (dalla 0.14): dal pulsante con la catena accanto a un file si crea un link
+- **Link pubblici** (dalla 0.14): dal menu di un file ("Crea link pubblico…") si crea un link
   `https://<indirizzo>/s/<codice>` per scaricarlo **senza password**, con scadenza di 1, 7 o 30 giorni oppure senza.
   Il codice (64 caratteri esadecimali, 256 bit) è un hash con chiave dell'id del link, derivata dalla chiave del
   repository: in `web-state.json` c'è solo l'id, quindi chi legge quel file (o il suo backup) non ottiene i link. I link
@@ -420,3 +424,4 @@ data/ab/abcd…ef.0 … .5         frammenti: <id del blocco>.<numero del framme
 | 6 | Backend nativi (WebDAV, S3, Dropbox, OneDrive, Google Drive) senza rclone, credenziali cifrate, pagina Spazi con aggiunta guidata | fatta |
 | 7 | Link pubblici per scaricare un file senza password, con scadenza e revoca (v0.14.0) | fatta |
 | 7b | Cartelle nuove e spostamenti con il trascinamento nell'interfaccia web; spazi di riserva spiegati (v0.15.0) | fatta |
+| 7c | Menu delle azioni per ogni file, Informazioni con la distribuzione del file sugli spazi (v0.16.0) | fatta |

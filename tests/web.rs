@@ -602,3 +602,32 @@ fn cartelle_e_spostamenti() {
     assert!(repo.index().files.contains_key("spiaggia.jpg"));
     assert!(repo.is_dir("vacanze/foto/sotto"));
 }
+
+#[test]
+fn informazioni_su_un_file() {
+    let lab = Lab::new();
+    let cookie = login(&lab);
+    let data = random("informazioni", 700_000);
+    assert_eq!(run_job(&lab, &cookie, "PUT", "api/upload?path=doc/relazione.pdf", Some(&data))["state"], "ok");
+    let r = call(&lab, "GET", "api/fileinfo?path=doc/relazione.pdf", Some(&cookie), None, &[]);
+    assert_eq!(r.code, 200, "{}", r.text());
+    let i = r.json();
+    assert_eq!(i["size"], 700_000);
+    assert_eq!(i["geometry"], json!([{"k": 4, "m": 2}]));
+    let chunks = i["unique_chunks"].as_u64().unwrap();
+    assert!(chunks > 1);
+    let spaces = i["spaces"].as_array().unwrap();
+    // un frammento di ogni blocco su ciascuno dei 6 spazi
+    assert_eq!(spaces.len(), 6);
+    assert!(spaces.iter().all(|s| s["shards"].as_u64() == Some(chunks)), "{spaces:?}");
+    let sum: u64 = spaces.iter().map(|s| s["bytes"].as_u64().unwrap()).sum();
+    assert_eq!(sum, i["stored"].as_u64().unwrap());
+    assert!(sum > 700_000 && sum < 700_000 * 2, "circa 1,5 volte il file: {sum}");
+    // coincide con i frammenti davvero presenti nelle cartelle
+    for (n, s) in spaces.iter().enumerate() {
+        assert_eq!(s["name"], format!("acc{n}"));
+    }
+    assert_eq!(call(&lab, "GET", "api/fileinfo?path=doc/manca.pdf", Some(&cookie), None, &[]).code, 404);
+    assert_eq!(call(&lab, "GET", "api/fileinfo?path=..%2Fx", Some(&cookie), None, &[]).code, 400);
+    assert_eq!(call(&lab, "GET", "api/fileinfo?path=doc/relazione.pdf", None, None, &[]).code, 401);
+}

@@ -904,6 +904,10 @@ impl App {
             (Method::Get, "/api/download") => {
                 self.download(req, q.get("path").cloned().unwrap_or_default());
             }
+            (Method::Get, "/api/fileinfo") => {
+                let r = self.file_info(q.get("path").cloned().unwrap_or_default());
+                let _ = req.respond(r);
+            }
             (Method::Post, "/api/shares") => {
                 let r = self.share_create(&mut req);
                 let _ = req.respond(r);
@@ -1069,6 +1073,50 @@ impl App {
             self.persist();
         }
         Ok(())
+    }
+
+    /// Come è distribuito un file: per ogni spazio quanti frammenti e quanti byte, contando una volta
+    /// sola i blocchi che compaiono più volte nel file. Legge solo l'indice in memoria.
+    fn file_info(&self, path: String) -> Resp {
+        let path = match normalize(&path) {
+            Ok(p) if !p.is_empty() => p,
+            _ => return error(400, "percorso non valido"),
+        };
+        let Some(guard) = self.repo_briefly() else {
+            return error(409, "operazione in corso: riprova quando è finita");
+        };
+        let Some(repo) = guard.as_ref() else {
+            return error(409, "repository non aperto");
+        };
+        let ix = repo.index();
+        let Some(f) = ix.files.get(&path) else {
+            return error(404, format!("{path}: file non presente"));
+        };
+        let mut per: std::collections::BTreeMap<&str, (u64, u64)> = std::collections::BTreeMap::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut geometry: std::collections::BTreeSet<(u8, u8)> = std::collections::BTreeSet::new();
+        let mut stored = 0u64;
+        for id in &f.chunks {
+            if !seen.insert(id.as_str()) {
+                continue;
+            }
+            let Some(c) = ix.chunks.get(id) else { continue };
+            geometry.insert((c.k, c.m));
+            for loc in &c.shards {
+                let e = per.entry(loc.backend.as_str()).or_default();
+                e.0 += 1;
+                e.1 += c.shard_len;
+                stored += c.shard_len;
+            }
+        }
+        let spaces: Vec<Value> =
+            per.iter().map(|(name, (shards, bytes))| json!({ "name": name, "shards": shards, "bytes": bytes })).collect();
+        let geometry: Vec<Value> = geometry.iter().map(|(k, m)| json!({ "k": k, "m": m })).collect();
+        json_resp(
+            200,
+            &json!({ "path": path, "size": f.size, "mtime": f.mtime, "chunks": f.chunks.len(), "unique_chunks": seen.len(),
+                     "stored": stored, "geometry": geometry, "spaces": spaces }),
+        )
     }
 
     /// I link pubblici per la pagina, con il codice (solo a repository aperto). Quelli scaduti
